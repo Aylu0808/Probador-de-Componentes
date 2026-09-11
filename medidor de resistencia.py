@@ -2,13 +2,22 @@ from machine import Pin, ADC
 from time import sleep
 
 # --------------------------------
-# CONFIGURACION
+# RESISTENCIA DE REFERENCIA
 # --------------------------------
 
 RREF = 1000
 
+
+# --------------------------------
+# CONFIGURACION DEL ADC
+# --------------------------------
+
+# GPIO 1 como entrada analogica
 adc = ADC(Pin(1))
+
+# Configuracion de atenuacion del ADC
 adc.atten(ADC.ATTN_11DB)
+
 
 # --------------------------------
 # VALORES COMERCIALES E24
@@ -21,9 +30,9 @@ valores_e24 = [
     56, 62, 68, 75, 82, 91
 ]
 
+
 # --------------------------------
-# VARIABLE PARA RECORDAR
-# LA ULTIMA RESISTENCIA
+# ULTIMO VALOR MOSTRADO
 # --------------------------------
 
 ultimo_comercial = 0
@@ -54,6 +63,7 @@ def buscar_comercial(resistencia):
                 diferencia = diferencia * (-1)
 
             if diferencia < menor_diferencia:
+
                 menor_diferencia = diferencia
                 mejor_valor = valor
 
@@ -89,7 +99,9 @@ def mostrar_resistencia(valor):
 
 while True:
 
+    # Leer tension del ADC
     voltaje = adc.read_uv() / 1000000
+
 
     # --------------------------------
     # COMPROBAR SI HAY UNA RESISTENCIA
@@ -97,12 +109,15 @@ while True:
 
     if voltaje > 0.05 and voltaje < 3.25:
 
+        # Calcular resistencia
         resistencia = RREF * voltaje / (3.3 - voltaje)
 
+        # Buscar el valor comercial mas cercano
         comercial = buscar_comercial(resistencia)
 
+
         # --------------------------------
-        # SOLO MOSTRAR SI CAMBIO
+        # MOSTRAR SOLO SI CAMBIO
         # --------------------------------
 
         if comercial != ultimo_comercial:
@@ -110,16 +125,23 @@ while True:
             print("-----------------------------")
 
             print("Valor comercial:")
+
             mostrar_resistencia(comercial)
 
             print("-----------------------------")
 
+            # Guardamos el ultimo valor mostrado
             ultimo_comercial = comercial
+
 
     else:
 
         # No hay resistencia conectada
+        # Preparamos el programa para
+        # detectar una nueva resistencia.
         ultimo_comercial = 0
 
+
+    # Esperar medio segundo
     sleep(0.5)
 
