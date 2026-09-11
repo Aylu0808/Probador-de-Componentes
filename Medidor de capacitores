@@ -1,0 +1,70 @@
+import machine
+import time
+
+# --- CONFIGURACIÓN PARA ESP32-S3 ---
+PIN_CARGA = 4       # Pin GPIO 4 para dar energía
+PIN_ADC = 5         # Pin GPIO 5 para leer el voltaje
+RESISTENCIA = 10000 # Valor de tu resistencia en Ohms (10k)
+
+# --- VALORES COMERCIALES COMUNES (en uF) ---
+# Esta lista contiene los valores que encuentras en cualquier tienda de electrónica
+VALORES_COMERCIALES = [
+    0.1, 0.22, 0.33, 0.47, 1.0, 2.2, 3.3, 4.7, 10.0, 22.0, 
+    33.0, 47.0, 100.0, 220.0, 330.0, 470.0, 1000.0, 2200.0, 3300.0, 4700.0
+]
+
+# Configurar pines
+pin_c = machine.Pin(PIN_CARGA, machine.Pin.OUT)
+adc = machine.ADC(machine.Pin(PIN_ADC))
+adc.atten(machine.ADC.ATTN_11DB) # Rango hasta ~3.1V en S3
+
+def buscar_valor_comercial(valor_medido):
+    # Si la medición es casi cero, asumimos que no hay capacitor o es muy chico
+    if valor_medido < 0.05:
+        return 0.0
+    
+    # Encuentra el valor de la lista que tenga la menor diferencia con el medido
+    valor_cercano = min(VALORES_COMERCIALES, key=lambda x: abs(x - valor_medido))
+    return valor_cercano
+
+def medir_capacitancia():
+    # 1. Descargar el capacitor por completo antes de iniciar
+    print("Descargando capacitor...")
+    pin_c.value(0)
+    while adc.read() > 10:
+        time.sleep_ms(50)
+    
+    print("Iniciando medición...")
+    time.sleep_ms(500)
+    
+    # 2. Iniciar la carga y tomar el tiempo exacto
+    pin_c.value(1)
+    tiempo_inicio = time.ticks_us()
+    
+    voltaje_objetivo = 2588 # 63.2% de 4095
+    
+    while adc.read() < voltaje_objetivo:
+        pass
+        
+    tiempo_final = time.ticks_us()
+    
+    # 3. Calcular el tiempo transcurrido en segundos
+    tiempo_total_s = time.ticks_diff(tiempo_final, tiempo_inicio) / 1000000
+    
+    # 4. Calcular capacitancia (C = t / R)
+    capacitancia_faradios = tiempo_total_s / RESISTENCIA
+    capacitancia_microfaradios = capacitancia_faradios * 1000000
+    
+    # Dejar el pin en bajo para descargar
+    pin_c.value(0)
+    
+    return capacitancia_microfaradios
+
+# --- BUCLE PRINCIPAL ---
+while True:
+    medido = medir_capacitancia()
+    comercial = buscar_valor_comercial(medido)
+    
+    print("-> Valor Comercial: {} uF".format(comercial))
+    print("---------------------------------------")
+    time.sleep(3)
