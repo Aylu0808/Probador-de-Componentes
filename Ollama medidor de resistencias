@@ -1,83 +1,68 @@
+
+# ============================================================
+# MEDIDOR DE RESISTENCIAS ESP32-S3 + OLLAMA
+#
+# GPIO 1: entrada analogica del circuito
+# GPIO 5, 6, 7, 8 y 9: escalas de medicion
+# GPIO 11: pulsador conectado a GND
+# datos.json: base de valores comerciales
+#
+# En cada pulsacion:
+# 1. Mide la resistencia.
+# 2. Busca el valor comercial superior en datos.json.
+# 3. Consulta obligatoriamente a Ollama.
+# 4. Muestra la medicion y el valor comercial.
+# ============================================================
+
 import network
-
-# json permite leer los datos del archivo datos.json.
 import json
-
-# time permite realizar pausas durante la ejecucion.
-import time
-
-# Pin permite configurar los GPIO.
-# ADC permite leer la tension analogica.
+import socket
 from machine import Pin, ADC
-
-# sleep_ms permite realizar pausas en milisegundos.
 from time import sleep_ms
 
 
 # ------------------------------------------------------------
-# 2. CONFIGURAR LA RED WI-FI
+# 1. CONFIGURACION WIFI Y OLLAMA
 # ------------------------------------------------------------
 
-# Escribir el nombre exacto de la red Wi-Fi.
 WIFI = "TeleCentro-2c0c"
-
-# Escribir la contraseña de esa red Wi-Fi.
 CLAVE = "KTNZYGZETYXM"
 
+# IP de la PC donde esta instalado Ollama.
+IP_PC = "192.168.0.111"
+PUERTO = 11434
+
+# Modelo instalado en Ollama.
+MODELO = "qwen2.5:3b"
+
 
 # ------------------------------------------------------------
-# 3. CONFIGURAR LOS PARAMETROS DE MEDICION
+# 2. PARAMETROS DE MEDICION
 # ------------------------------------------------------------
 
-# Tension de alimentacion utilizada en el circuito, en voltios.
 V_EXC = 3.280
-
-# Limite inferior aceptado para la lectura del ADC.
 ADC_MIN = 265
-
-# Limite superior aceptado para la lectura del ADC.
 ADC_MAX = 3225
-
-# Cantidad de lecturas que se promedian en cada medicion.
 MUESTRAS = 12
-
-# Tiempo de espera para que se estabilice el circuito.
 TIEMPO_ESTABILIZACION = 20
 
 
 # ------------------------------------------------------------
-# 4. CONFIGURAR EL CONVERSOR ANALOGICO DIGITAL
+# 3. CONFIGURAR ADC Y PULSADOR
 # ------------------------------------------------------------
 
-# Configurar el ADC para leer la tension en el GPIO 1.
+# Leer la tension analogica por GPIO 1.
 adc = ADC(Pin(1))
-
-# Seleccionar el rango de entrada de medicion del ADC.
 adc.atten(ADC.ATTN_11DB)
 
-
-# ------------------------------------------------------------
-# 5. CONFIGURAR EL PULSADOR
-# ------------------------------------------------------------
-
-# Configurar el GPIO 11 como entrada con Pull-Up interno.
-#
-# Pulsador suelto: el GPIO lee 1.
-# Pulsador presionado: el GPIO lee 0.
-#
-# Conectar el pulsador entre GPIO 11 y GND.
+# Pulsador entre GPIO 11 y GND.
+# Suelto = 1. Presionado = 0.
 pulsador = Pin(11, Pin.IN, Pin.PULL_UP)
 
 
 # ------------------------------------------------------------
-# 6. DEFINIR LAS ESCALAS DE MEDICION
+# 4. RESISTENCIAS DE REFERENCIA
 # ------------------------------------------------------------
-
-# Cada elemento contiene:
-# (numero del GPIO, resistencia de referencia en ohmios).
-#
-# El programa prueba estas escalas para encontrar la lectura
-# mas conveniente para calcular la resistencia desconocida.
 
 ESCALAS = [
     (5, 464),
@@ -87,334 +72,363 @@ ESCALAS = [
     (9, 265300)
 ]
 
-
-# Crear un diccionario para guardar los pines de las escalas.
+# Configurar inicialmente las escalas como entradas.
 pines = {}
 
-# Inicialmente, configurar todas las escalas como entradas.
-# De esta manera, ninguna escala queda activada al arrancar.
 for gpio, rref in ESCALAS:
     pines[gpio] = Pin(gpio, Pin.IN)
 
 
 # ------------------------------------------------------------
-# 7. DESACTIVAR TODAS LAS ESCALAS
+# 5. DESACTIVAR LAS ESCALAS
 # ------------------------------------------------------------
 
 def desactivar_escalas():
-
-    # Recorrer todos los GPIO que controlan las escalas.
     for gpio, rref in ESCALAS:
-
-        # Configurar cada pin como entrada para desactivarlo.
         pines[gpio].init(Pin.IN)
 
 
 # ------------------------------------------------------------
-# 8. CONVERTIR LA LECTURA DEL ADC A VOLTIOS
+# 6. CONVERTIR CUENTAS ADC A VOLTIOS
 # ------------------------------------------------------------
 
 def adc_a_voltios(n):
-
-    # Aplicar la ecuacion de calibracion utilizada para convertir
-    # las cuentas del ADC en una tension estimada en voltios.
     voltaje = (
         -2.09174616e-8 * n**2
         + 9.05325625e-4 * n
         - 0.00144014
     )
 
-    # Devolver el valor de tension calculado.
     return voltaje
 
 
 # ------------------------------------------------------------
-# 9. MEDIR LA TENSION UTILIZANDO UNA ESCALA
+# 7. MEDIR LA TENSION DE UNA ESCALA
 # ------------------------------------------------------------
 
 def medir_adc(gpio):
-
-    # Asegurarse de que todas las escalas esten desactivadas.
+    # Desactivar las demas escalas.
     desactivar_escalas()
 
-    # Activar como salida el GPIO de la escala seleccionada.
+    # Activar la escala seleccionada.
     pines[gpio].init(Pin.OUT)
-
-    # Poner el GPIO en nivel alto para activar esa escala.
     pines[gpio].value(1)
 
-    # Esperar para que se estabilice la tension del circuito.
+    # Esperar a que se estabilice el circuito.
     sleep_ms(TIEMPO_ESTABILIZACION)
 
-    # Inicializar la suma de las lecturas.
     suma = 0
 
-    # Tomar varias lecturas del ADC para promediarlas.
+    # Promediar varias lecturas del ADC.
     for i in range(MUESTRAS):
-
-        # Agregar la lectura actual a la suma.
         suma = suma + adc.read()
-
-        # Esperar brevemente antes de la siguiente lectura.
         sleep_ms(2)
 
-    # Calcular el promedio de las lecturas.
     promedio = suma / MUESTRAS
 
-    # Desactivar la escala despues de tomar las lecturas.
+    # Desactivar la escala al terminar.
     desactivar_escalas()
 
-    # Devolver el promedio obtenido.
     return promedio
 
 
 # ------------------------------------------------------------
-# 10. CALCULAR LA RESISTENCIA DESCONOCIDA
+# 8. CALCULAR LA RESISTENCIA DESCONOCIDA
 # ------------------------------------------------------------
 
 def medir_resistencia():
-
-    # Guardar la mejor resistencia calculada hasta el momento.
     mejor_resistencia = None
-
-    # Inicializar la distancia respecto a la mitad de V_EXC.
     mejor_distancia = 1000000
 
-    # Probar cada una de las resistencias de referencia.
+    # Probar cada resistencia de referencia.
     for gpio, rref in ESCALAS:
-
-        # Medir la lectura del ADC con la escala actual.
         cuentas = medir_adc(gpio)
 
-        # Aceptar solamente las lecturas dentro del intervalo.
+        # Comprobar que la lectura sea valida.
         if cuentas >= ADC_MIN and cuentas <= ADC_MAX:
-
-            # Convertir la lectura del ADC a voltios.
             voltaje = adc_a_voltios(cuentas)
 
-            # Verificar que la tension permita calcular la formula.
             if voltaje > 0 and voltaje < V_EXC:
 
-                # Calcular la distancia respecto de V_EXC / 2.
+                # Elegir la tension mas cercana a V_EXC / 2.
                 distancia = abs(voltaje - V_EXC / 2)
 
-                # Elegir la escala cuya tension esta mas cerca
-                # de la mitad de la tension de alimentacion.
                 if distancia < mejor_distancia:
 
-                    # Calcular la resistencia desconocida usando
-                    # la formula del divisor de tension:
-                    #
+                    # Formula del divisor de tension:
                     # Rx = Rref * Vout / (Vexc - Vout)
                     rx = rref * voltaje / (V_EXC - voltaje)
 
-                    # Guardar el resultado si es positivo.
                     if rx > 0:
                         mejor_resistencia = rx
                         mejor_distancia = distancia
 
-    # Asegurarse de que ninguna escala quede activada.
     desactivar_escalas()
 
-    # Si ninguna escala dio una lectura valida, devolver None.
     if mejor_resistencia is None:
         return None
 
-    # Redondear la resistencia a dos decimales y devolverla.
     return round(mejor_resistencia, 2)
 
 
 # ------------------------------------------------------------
-# 11. CARGAR LOS VALORES COMERCIALES DESDE datos.json
+# 9. CARGAR datos.json
 # ------------------------------------------------------------
 
 def cargar_db():
-
-    # Abrir datos.json en modo lectura.
-    # Este archivo debe estar guardado en el ESP32.
+    # Leer la base de datos guardada en el ESP32.
     with open("datos.json", "r") as archivo:
-
-        # Convertir el contenido JSON en un diccionario.
         db = json.load(archivo)
 
-    # Obtener la lista de resistencias comerciales en ohmios.
+    # Obtener los valores comerciales.
     comerciales = db["valores_comerciales_ohms"]
-
-    # Ordenar la lista desde el valor menor hasta el mayor.
     comerciales.sort()
 
-    # Devolver la lista ordenada.
-    return comerciales
+    # Obtener la tolerancia configurada en el archivo.
+    tolerancia = db["tolerancia_porcentaje"]
+
+    return comerciales, tolerancia
 
 
 # ------------------------------------------------------------
-# 12. BUSCAR EL VALOR COMERCIAL SUPERIOR
+# 10. BUSCAR EL COMERCIAL SUPERIOR
 # ------------------------------------------------------------
 
 def elegir_comercial(resistencia, comerciales):
-
-    # Recorrer los valores comerciales de menor a mayor.
+    # Recorrer los valores de menor a mayor.
     for valor in comerciales:
 
-        # Seleccionar el primer valor igual o superior
-        # a la resistencia medida.
+        # Seleccionar el primero igual o superior a la medicion.
         if valor >= resistencia:
             return valor
 
-    # Si la resistencia supera toda la lista, no hay resultado.
     return None
 
 
 # ------------------------------------------------------------
-# 13. FORMATEAR LOS VALORES PARA MOSTRARLOS
+# 11. FORMATEAR LOS VALORES
 # ------------------------------------------------------------
 
 def formato_resistencia(valor):
-
-    # Si no existe un valor valido, mostrar "Ninguno".
     if valor is None:
         return "Ninguno"
 
-    # Para valores de un millon de ohmios o mas, usar MOhm.
+    # Convertir a megaohmios.
     if valor >= 1000000:
         numero = round(valor / 1000000, 2)
         unidad = " MOhm"
 
-    # Para valores de mil ohmios o mas, usar kOhm.
+    # Convertir a kiloohmios.
     elif valor >= 1000:
         numero = round(valor / 1000, 2)
         unidad = " kOhm"
 
-    # Para valores inferiores a mil ohmios, usar ohmios.
+    # Mantener en ohmios.
     else:
         numero = round(valor, 2)
         unidad = " Ohm"
 
-    # Convertir el numero a texto.
     texto = str(numero)
 
-    # Eliminar ".0" cuando el resultado es un entero.
     if texto.endswith(".0"):
         texto = texto[:-2]
 
-    # Combinar el numero con la unidad y devolverlo.
     return texto + unidad
 
 
 # ------------------------------------------------------------
-# 14. CONECTAR EL ESP32 AL WI-FI
+# 12. CONECTAR AL WIFI
 # ------------------------------------------------------------
 
 def conectar_wifi():
-
-    # Seleccionar el modo de conexion Wi-Fi como cliente.
     wlan = network.WLAN(network.STA_IF)
-
-    # Activar la interfaz Wi-Fi.
     wlan.active(True)
 
-    # Intentar conectarse solamente si todavia no esta conectado.
     if not wlan.isconnected():
-
-        # Iniciar la conexion con el nombre y la clave indicados.
         wlan.connect(WIFI, CLAVE)
 
-        # Inicializar el contador de intentos.
         intentos = 0
 
-        # Esperar hasta 30 segundos para establecer la conexion.
+        # Esperar hasta 30 segundos por la conexion.
         while not wlan.isconnected() and intentos < 30:
-
-            # Esperar un segundo.
             sleep_ms(1000)
-
-            # Incrementar el contador.
             intentos = intentos + 1
 
-    # Si la conexion se establecio, mostrar el mensaje solicitado.
     if wlan.isconnected():
         print("Wi-Fi conectado")
-
     else:
-        # Informar el error si no se pudo conectar.
         raise Exception("No se pudo conectar al Wi-Fi")
 
 
 # ------------------------------------------------------------
-# 15. PROGRAMA PRINCIPAL
+# 13. CONSULTAR OBLIGATORIAMENTE A OLLAMA
+# ------------------------------------------------------------
+
+def consultar_ollama(resistencia, comercial, tolerancia):
+
+    # Calcular el error porcentual respecto del comercial.
+    if comercial is not None and comercial > 0:
+        error = abs(comercial - resistencia) / comercial * 100
+    else:
+        error = None
+
+    # Enviar a Ollama los datos calculados por el ESP32.
+    prompt = (
+        "Analiza esta medicion de una resistencia. "
+        "Resistencia medida: " + str(resistencia) + " ohmios. "
+        "Valor comercial superior de la base de datos: "
+        + str(comercial) + " ohmios. "
+        "Error porcentual respecto al comercial: "
+        + str(error) + "%. "
+        "Tolerancia permitida: " + str(tolerancia) + "%. "
+        "Indica si el error cumple la tolerancia. "
+        "Utiliza los datos proporcionados y no inventes valores."
+    )
+
+    # Crear el mensaje para la API de Ollama.
+    datos = {
+        "model": MODELO,
+        "prompt": prompt,
+        "stream": False,
+        "options": {
+            "num_predict": 80
+        }
+    }
+
+    cuerpo = json.dumps(datos).encode()
+
+    conexion = None
+
+    try:
+        # Abrir la conexion con la PC.
+        conexion = socket.socket()
+        conexion.settimeout(30)
+        conexion.connect((IP_PC, PUERTO))
+
+        # Preparar la solicitud HTTP.
+        encabezado = (
+            "POST /api/generate HTTP/1.1\r\n"
+            "Host: " + IP_PC + ":" + str(PUERTO) + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: " + str(len(cuerpo)) + "\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        )
+
+        # Enviar encabezado y contenido a Ollama.
+        conexion.send(encabezado.encode())
+        conexion.send(cuerpo)
+
+        # Recibir la respuesta completa.
+        respuesta = b""
+
+        while True:
+            bloque = conexion.recv(1024)
+
+            if not bloque:
+                break
+
+            respuesta = respuesta + bloque
+
+        # Separar encabezados HTTP del contenido JSON.
+        separador = respuesta.find(b"\r\n\r\n")
+
+        if separador < 0:
+            raise Exception("Respuesta HTTP no valida")
+
+        contenido = respuesta[separador + 4:]
+
+        # Verificar que Ollama haya respondido correctamente.
+        encabezados = respuesta[:separador].decode()
+
+        if "200" not in encabezados.split("\r\n")[0]:
+            raise Exception("Ollama no respondio correctamente")
+
+        # Interpretar la respuesta JSON de Ollama.
+        resultado = json.loads(contenido.decode())
+
+        # Comprobar que la respuesta incluya la explicacion.
+        if "response" not in resultado:
+            raise Exception("Respuesta de Ollama incompleta")
+
+        # La respuesta se utiliza para confirmar que la consulta
+        # se realizo, pero no se imprime en la consola.
+        return resultado["response"]
+
+    finally:
+        # Cerrar la conexion incluso si ocurre un error.
+        if conexion is not None:
+            conexion.close()
+
+
+# ------------------------------------------------------------
+# 14. PROGRAMA PRINCIPAL
 # ------------------------------------------------------------
 
 try:
-
-    # Conectar el ESP32 a la red Wi-Fi.
+    # Conectarse a la red Wi-Fi.
     conectar_wifi()
 
-    # Cargar los valores comerciales desde datos.json.
-    comerciales = cargar_db()
+    # Cargar los valores comerciales y la tolerancia.
+    comerciales, tolerancia = cargar_db()
 
-    # Mostrar el mensaje de espera del pulsador.
+    # Indicar que se puede iniciar una medicion.
     print("Toque el pulsador para medir")
 
-    # Repetir continuamente la lectura del pulsador.
     while True:
 
-        # Comprobar si el pulsador esta presionado.
+        # Detectar la pulsacion.
         if pulsador.value() == 0:
-
-            # Esperar 40 ms para reducir los efectos del rebote.
             sleep_ms(40)
 
-            # Confirmar que el pulsador sigue presionado.
+            # Confirmar que no sea un rebote.
             if pulsador.value() == 0:
 
-                # Medir la resistencia conectada al circuito.
+                # Medir la resistencia conectada.
                 resistencia = medir_resistencia()
 
-                # Comprobar si se obtuvo una medicion valida.
-                if resistencia is None:
+                if resistencia is not None:
 
-                    # Mostrar que la lectura esta fuera de rango.
-                    print("Medido: fuera de rango")
-
-                    # No se encontro un valor comercial.
-                    print("Comercial: Ninguno")
-
-                else:
-
-                    # Buscar el comercial superior correspondiente.
+                    # Buscar el comercial superior.
                     comercial = elegir_comercial(
                         resistencia,
                         comerciales
                     )
 
-                    # Mostrar solamente la resistencia medida.
+                    # Consultar Ollama antes de mostrar el resultado.
+                    # Si Ollama falla, se producira un error y no
+                    # se mostrara el resultado como si se hubiera
+                    # realizado la consulta.
+                    consultar_ollama(
+                        resistencia,
+                        comercial,
+                        tolerancia
+                    )
+
+                    # Mostrar unicamente los dos valores solicitados.
                     print(
                         "Medido:",
                         formato_resistencia(resistencia)
                     )
 
-                    # Mostrar solamente el valor comercial.
                     print(
                         "Comercial:",
                         formato_resistencia(comercial)
                     )
 
+                else:
+                    # No existe una medicion valida.
+                    print("Medido: fuera de rango")
+                    print("Comercial: Ninguno")
+
                 # Esperar hasta que se suelte el pulsador.
-                # Esto evita realizar muchas mediciones por un toque.
                 while pulsador.value() == 0:
                     sleep_ms(20)
 
-                # Esperar para reducir posibles rebotes al soltar.
+                # Reducir posibles rebotes al soltar.
                 sleep_ms(40)
 
-
-# ------------------------------------------------------------
-# 16. LIMPIEZA FINAL
-# ------------------------------------------------------------
-
 finally:
-
-    # Si el programa se interrumpe o termina por un error,
-    # desactivar todas las escalas de medicion.
+    # Desactivar las escalas al finalizar el programa.
     desactivar_escalas()
 
