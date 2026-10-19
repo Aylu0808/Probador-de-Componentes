@@ -1,0 +1,541 @@
+# ============================================================
+# 1. IMPORTACION DE LIBRERIAS
+# ============================================================
+
+import network       # Permite conectar el ESP32 a Wi-Fi.
+import time          # Permite utilizar pausas y tiempos.
+import json          # Permite leer datos.json y crear datos JSON.
+import socket        # Permite comunicarse con Ollama por la red.
+import _thread       # Permite consultar Ollama en segundo plano.
+
+from machine import Pin, ADC  # Control de pines y lectura analogica.
+from time import sleep_ms     # Pausas expresadas en milisegundos.
+
+
+# ============================================================
+# 2. CONFIGURACION DE WIFI Y OLLAMA
+# ============================================================
+
+# Escribir el nombre exacto de la red Wi-Fi.
+WIFI = "TeleCentro-2c0c"
+
+# Escribir la contraseña de esa red.
+CLAVE = "KTNZYGZETYXM"
+
+# Direccion IPv4 de la computadora donde se ejecuta Ollama.
+IP_PC = "192.168.0.111"
+
+# Puerto utilizado por el servidor de Ollama.
+PUERTO = 11434
+
+# Modelo instalado en la computadora.
+MODELO = "qwen2.5:3b"
+
+
+# ============================================================
+# 3. CONFIGURACION DE LAS ESCALAS DE MEDICION
+# ============================================================
+
+# Cada elemento contiene:
+# Primer numero: GPIO que activa la escala.
+# Segundo numero: resistencia de referencia en ohmios.
+
+ESCALAS = [
+    (5, 464),
+    (6, 2164),
+    (7, 9900),
+    (8, 46300),
+    (9, 265300)
+]
+
+# Tension de excitacion utilizada en el circuito.
+V_EXC = 3.280
+
+# Limites aceptados para las lecturas del ADC.
+ADC_MIN = 265
+ADC_MAX = 3225
+
+# Cantidad de muestras ADC que se promedian por escala.
+MUESTRAS = 12
+
+# Tiempo de espera despues de activar una escala.
+TIEMPO_ESTABILIZACION = 20
+
+# Tiempo entre el final de un ciclo y el siguiente.
+# 2000 milisegundos equivalen a 2 segundos.
+TIEMPO_ENTRE_MEDICIONES = 3000
+
+# Porcentaje minimo de cambio para considerar una lectura
+# suficientemente diferente de la ultima lectura impresa.
+CAMBIO_PORCENTUAL = 5
+
+
+# ============================================================
+# 4. CONFIGURACION DE LOS PINES Y DEL ADC
+# ============================================================
+
+# Diccionario que guarda los pines utilizados por las escalas.
+pines = {}
+
+# Al inicio, todos los pines de las escalas quedan como entradas.
+for gpio, rref in ESCALAS:
+    pines[gpio] = Pin(gpio, Pin.IN, pull=None)
+
+# GPIO 1 se utiliza como entrada analogica para medir tension.
+adc = ADC(Pin(1))
+
+# Configura el rango de lectura del ADC.
+adc.atten(ADC.ATTN_11DB)
+
+# Indica si ya existe una consulta a Ollama en curso.
+# Evita iniciar varias consultas simultaneamente.
+ollama_ocupado = False
+
+
+# ============================================================
+# 5. CONEXION A LA RED WIFI
+# ============================================================
+
+def conectar_wifi():
+    # Selecciona el modo de conexion a un router.
+    wifi = network.WLAN(network.STA_IF)
+
+    # Activa la interfaz Wi-Fi.
+    wifi.active(True)
+
+    # Solo intenta conectarse si todavia no hay conexion.
+    if not wifi.isconnected():
+
+        # Inicia la conexion con el router.
+        wifi.connect(WIFI, CLAVE)
+
+        # Espera hasta obtener conexion.
+        while not wifi.isconnected():
+            time.sleep(1)
+
+    # Muestra la direccion asignada al ESP32.
+    print("Wi-Fi conectado")
+    print("IP ESP32:", wifi.ifconfig()[0])
+
+
+# ============================================================
+# 6. CARGA DE LOS VALORES COMERCIALES DESDE datos.json
+# ============================================================
+
+def cargar_db():
+
+    # Abre el archivo que debe estar guardado en el ESP32.
+    with open("datos.json", "r") as archivo:
+
+        # Convierte el contenido JSON en un diccionario.
+        db = json.load(archivo)
+
+    # Obtiene la lista de valores comerciales en ohmios.
+    comerciales = db["valores_comerciales_ohms"]
+
+    # Ordena los valores de menor a mayor.
+    comerciales.sort()
+
+    # Lee la tolerancia configurada en el archivo.
+    tolerancia = db["tolerancia_porcentaje"]
+
+    # Devuelve ambos datos al programa principal.
+    return comerciales, tolerancia
+
+
+# ============================================================
+# 7. CONVERSION DE OHMIOS A kOHMIOS Y MOHMIOS
+# ============================================================
+
+def formato_resistencia(valor):
+
+    # Si no hay un valor disponible, indica que no existe.
+    if valor is None:
+        return "ninguno"
+
+    # Un millon de ohmios equivale a un megaohmio.
+    if valor >= 1000000:
+        numero = round(valor / 1000000, 2)
+        unidad = " MΩ"
+
+    # Mil ohmios equivalen a un kiloohmio.
+    elif valor >= 1000:
+        numero = round(valor / 1000, 2)
+        unidad = " kΩ"
+
+    # Los valores menores a mil se muestran en ohmios.
+    else:
+        numero = round(valor, 2)
+        unidad = " Ω"
+
+    # Convierte el numero en texto.
+    texto = str(numero)
+
+    # Elimina el decimal innecesario de valores enteros.
+    if texto.endswith(".0"):
+        texto = texto[:-2]
+
+    # Devuelve el valor junto con su unidad.
+    return texto + unidad
+
+
+# ============================================================
+# 8. BUSQUEDA DEL SIGUIENTE VALOR COMERCIAL SUPERIOR
+# ============================================================
+
+def elegir_comercial_superior(resistencia, comerciales):
+
+    # Recorre los valores ordenados de menor a mayor.
+    for valor in comerciales:
+
+        # Devuelve el primer valor igual o superior a la medicion.
+        if valor >= resistencia:
+            return valor
+
+    # Si la medicion supera todos los valores disponibles,
+    # no existe un valor comercial superior en la lista.
+    return None
+
+
+# ============================================================
+# 9. DESACTIVACION DE LAS ESCALAS
+# ============================================================
+
+def desactivar_escalas():
+
+    # Convierte todos los pines de escala en entradas.
+    # De esta forma no quedan escalas activadas simultaneamente.
+    for pin in pines.values():
+        pin.init(Pin.IN, pull=None)
+
+
+# ============================================================
+# 10. CONVERSION DE LA LECTURA ADC A VOLTIOS
+# ============================================================
+
+def adc_a_voltios(n):
+
+    # Ecuacion de calibracion experimental del ADC.
+    # Recibe la lectura digital promedio y devuelve voltios.
+    return (
+        -2.09174616e-8 * n**2
+        + 9.05325625e-4 * n
+        - 0.00144014
+    )
+
+
+# ============================================================
+# 11. MEDICION ADC CON UNA ESCALA
+# ============================================================
+
+def medir_adc(gpio):
+
+    # Desactiva las escalas antes de activar otra.
+    desactivar_escalas()
+
+    # Activa la escala correspondiente poniendo su pin en alto.
+    pines[gpio].init(Pin.OUT, value=1)
+
+    # Espera a que se estabilice la tension del circuito.
+    sleep_ms(TIEMPO_ESTABILIZACION)
+
+    # Acumula las lecturas del ADC.
+    suma = 0
+
+    # Realiza las lecturas configuradas en MUESTRAS.
+    for i in range(MUESTRAS):
+        suma += adc.read()
+
+    # Calcula el promedio para reducir variaciones.
+    promedio = suma / MUESTRAS
+
+    # Desactiva la escala al terminar la medicion.
+    desactivar_escalas()
+
+    # Devuelve el promedio obtenido.
+    return promedio
+
+
+# ============================================================
+# 12. CALCULO DE LA RESISTENCIA DESCONOCIDA
+# ============================================================
+
+def medir_resistencia():
+
+    # Lista para guardar las mediciones validas.
+    resultados = []
+
+    # Prueba cada escala disponible.
+    for gpio, rref in ESCALAS:
+
+        # Obtiene el promedio del ADC para esa escala.
+        cuentas = medir_adc(gpio)
+
+        # Ignora lecturas fuera del rango calibrado.
+        if ADC_MIN <= cuentas <= ADC_MAX:
+
+            # Convierte la lectura digital en tension.
+            voltaje = adc_a_voltios(cuentas)
+
+            # Comprueba que la tension sea fisicamente valida.
+            if 0 < voltaje < V_EXC:
+
+                # Guarda resistencia de referencia y tension.
+                resultados.append((rref, voltaje))
+
+    # Si ninguna escala produjo una lectura valida,
+    # informa que no se pudo medir.
+    if not resultados:
+        return None
+
+    # Elige la escala cuya tension se acerca mas a la mitad
+    # de la tension de excitacion.
+    mejor = min(
+        resultados,
+        key=lambda x: abs(x[1] - V_EXC / 2)
+    )
+
+    # Recupera la resistencia de referencia y la tension elegida.
+    rref, voltaje = mejor
+
+    # Calcula la resistencia desconocida usando el divisor:
+    # Rx = Rref * Vmedida / (Vexc - Vmedida).
+    resistencia = rref * voltaje / (V_EXC - voltaje)
+
+    # Devuelve el resultado redondeado a dos decimales.
+    return round(resistencia, 2)
+
+
+# ============================================================
+# 13. CONSULTA A OLLAMA EN SEGUNDO PLANO
+# ============================================================
+
+def consultar_ollama(resistencia, comercial, comerciales,
+                     tolerancia):
+
+    # Permite compartir el estado de la consulta con el programa.
+    global ollama_ocupado
+
+    # Inicializa la conexion para poder cerrarla al final.
+    conexion = None
+
+    try:
+
+        # Prepara los datos para que Ollama analice la medicion.
+        datos = {
+            "medicion_ohm": resistencia,
+            "comercial_seleccionado_ohm": comercial,
+            "tolerancia_porcentaje": tolerancia,
+            "valores_comerciales_ohms": comerciales
+        }
+
+        # Instrucciones que recibe el modelo.
+        prompt = (
+            "Analiza los datos de un medidor de resistencias. "
+            "Usa exclusivamente los valores de la lista. "
+            "El valor comercial seleccionado es el menor valor "
+            "igual o superior a la medicion. "
+            "Calcula el error porcentual como "
+            "abs(medicion-nominal)/nominal*100. "
+            "Indica si cumple la tolerancia. Datos: "
+            + json.dumps(datos)
+        )
+
+        # Crea el contenido JSON que espera la API de Ollama.
+        cuerpo = json.dumps({
+            "model": MODELO,
+            "prompt": prompt,
+            "stream": False
+        }).encode()
+
+        # Construye la solicitud HTTP POST.
+        peticion = (
+            "POST /api/generate HTTP/1.1\r\n"
+            "Host: " + IP_PC + ":" + str(PUERTO) + "\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: " + str(len(cuerpo)) + "\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode() + cuerpo
+
+        # Obtiene la direccion de conexion de la computadora.
+        direccion = socket.getaddrinfo(
+            IP_PC, PUERTO
+        )[0][-1]
+
+        # Crea el socket de red.
+        conexion = socket.socket()
+
+        # Limita el tiempo de espera de las operaciones de red.
+        conexion.settimeout(120)
+
+        # Se conecta al servidor Ollama de la PC.
+        conexion.connect(direccion)
+
+        # Envia la solicitud completa.
+        enviados = 0
+
+        while enviados < len(peticion):
+
+            cantidad = conexion.send(peticion[enviados:])
+
+            if cantidad <= 0:
+                raise OSError("Error al enviar la solicitud")
+
+            enviados += cantidad
+
+        # Lee la respuesta de Ollama.
+        # No imprime la respuesta para no llenar la consola.
+        while True:
+            parte = conexion.recv(1024)
+
+            if not parte:
+                break
+
+    except Exception:
+
+        # Si Ollama no responde, la medicion local sigue funcionando.
+        pass
+
+    finally:
+
+        # Cierra el socket para liberar recursos.
+        if conexion is not None:
+            conexion.close()
+
+        # Permite realizar una consulta posterior.
+        ollama_ocupado = False
+
+
+# ============================================================
+# 14. INICIAR LA CONSULTA SIN BLOQUEAR LA MEDICION
+# ============================================================
+
+def iniciar_consulta(resistencia, comercial,
+                     comerciales, tolerancia):
+
+    # Comparte el indicador de consulta activa.
+    global ollama_ocupado
+
+    # No inicia otra consulta si ya existe una en curso.
+    if not ollama_ocupado:
+
+        # Marca la consulta como activa.
+        ollama_ocupado = True
+
+        try:
+
+            # Ejecuta Ollama en un hilo independiente.
+            _thread.start_new_thread(
+                consultar_ollama,
+                (
+                    resistencia,
+                    comercial,
+                    comerciales,
+                    tolerancia
+                )
+            )
+
+        except Exception:
+
+            # Si no se puede crear el hilo, libera el indicador.
+            ollama_ocupado = False
+
+
+# ============================================================
+# 15. PROGRAMA PRINCIPAL
+# ============================================================
+
+try:
+
+    # Primero conecta el ESP32 al router.
+    conectar_wifi()
+
+    # Carga una sola vez los valores comerciales de datos.json.
+    comerciales, tolerancia = cargar_db()
+
+    # Guarda la ultima medicion impresa.
+    ultima_impresa = None
+
+    # Guarda el ultimo valor comercial impreso.
+    ultimo_comercial = None
+
+    # Bucle principal: mide, compara y muestra resultados.
+    while True:
+
+        # Realiza una medicion completa.
+        resistencia = medir_resistencia()
+
+        # Caso 1: no se obtuvo una medicion valida.
+        if resistencia is None:
+
+            # Solo muestra el mensaje si antes habia una medicion.
+            if ultima_impresa is not None:
+                print("Medido: fuera de rango")
+                print("Comercial: ninguno")
+
+            # Reinicia los valores guardados.
+            ultima_impresa = None
+            ultimo_comercial = None
+
+        # Caso 2: existe una medicion valida.
+        else:
+
+            # Busca el siguiente valor comercial superior.
+            comercial = elegir_comercial_superior(
+                resistencia,
+                comerciales
+            )
+
+            # Al principio, se considera que hubo un cambio.
+            cambio = False
+
+            # La primera medicion siempre se muestra.
+            if ultima_impresa is None:
+                cambio = True
+
+            # En mediciones posteriores, compara la diferencia.
+            elif abs(resistencia - ultima_impresa) >= max(
+                10,
+                ultima_impresa * CAMBIO_PORCENTUAL / 100
+            ):
+                cambio = True
+
+            # Tambien muestra el resultado si cambia el comercial.
+            if comercial != ultimo_comercial:
+                cambio = True
+
+            # Imprime solamente cuando detecta un cambio suficiente.
+            if cambio:
+
+                print(
+                    "Medido:",
+                    formato_resistencia(resistencia)
+                )
+
+                print(
+                    "Comercial:",
+                    formato_resistencia(comercial)
+                )
+
+                # Guarda los datos que se acaban de mostrar.
+                ultima_impresa = resistencia
+                ultimo_comercial = comercial
+
+                # Inicia la consulta de IA sin detener el ciclo.
+                iniciar_consulta(
+                    resistencia,
+                    comercial,
+                    comerciales,
+                    tolerancia
+                )
+
+        # ESPERA ENTRE CICLOS DE MEDICION.
+        # 2000 ms = 2 segundos.
+        # Aumentar este valor hace que mida con menor frecuencia.
+        sleep_ms(TIEMPO_ENTRE_MEDICIONES)
+
+finally:
+
+    # Desactiva las escalas cuando el programa termina.
+    desactivar_escalas()
+
