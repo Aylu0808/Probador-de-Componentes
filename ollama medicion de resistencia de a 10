@@ -1,0 +1,1477 @@
+import network
+import json
+import socket
+
+from machine import Pin, ADC
+
+from time import sleep_ms
+
+# ============================================================
+# 1. CONFIGURACION WIFI Y OLLAMA
+# ============================================================
+
+WIFI = "cpc"
+
+CLAVE = ".-GuanellaCPC"
+
+# IP DE LA PC DONDE ESTA INSTALADO OLLAMA
+IP_PC = "192.168.180.133"
+
+PUERTO = 11434
+
+# MODELO INSTALADO EN OLLAMA
+MODELO = "qwen2.5:3b"
+
+# ============================================================
+# 2. PARAMETROS DE MEDICION
+# ============================================================
+
+V_EXC = 3.280
+
+ADC_MIN = 265
+
+ADC_MAX = 3225
+
+MUESTRAS = 12
+
+TIEMPO_ESTABILIZACION = 20
+
+# ============================================================
+# 3. CONFIGURAR ADC Y PULSADOR
+# ============================================================
+
+# Entrada analogica
+# GPIO 1
+
+adc = ADC(Pin(1))
+
+adc.atten(ADC.ATTN_11DB)
+
+# ------------------------------------------------------------
+# PULSADOR
+# ------------------------------------------------------------
+#
+# Pulsador conectado entre GPIO 11 y GND.
+#
+# PULL_UP interno.
+#
+# Pulsador suelto:
+#     GPIO 11 = 1
+#
+# Pulsador presionado:
+#     GPIO 11 = 0
+#
+
+pulsador = Pin(
+    11,
+    Pin.IN,
+    Pin.PULL_UP
+)
+
+# ============================================================
+# 4. RESISTENCIAS DE REFERENCIA
+# ============================================================
+
+ESCALAS = [
+
+    (5, 464),
+
+    (6, 2164),
+
+    (7, 9900),
+
+    (8, 46300),
+
+    (9, 265300)
+
+]
+
+# ============================================================
+# 5. CONFIGURAR LAS ESCALAS
+# ============================================================
+
+pines = {}
+
+for gpio, rref in ESCALAS:
+
+    pines[gpio] = Pin(
+        gpio,
+        Pin.IN
+    )
+
+# ============================================================
+# 6. DESACTIVAR TODAS LAS ESCALAS
+# ============================================================
+
+def desactivar_escalas():
+
+    for gpio, rref in ESCALAS:
+
+        pines[gpio].init(
+            Pin.IN
+        )
+
+# ============================================================
+# 7. CONVERTIR ADC A VOLTIOS
+# ============================================================
+
+def adc_a_voltios(n):
+
+    voltaje = (
+
+        -2.09174616e-8 * n**2
+
+        + 9.05325625e-4 * n
+
+        - 0.00144014
+
+    )
+
+    return voltaje
+
+# ============================================================
+# 8. MEDIR ADC DE UNA ESCALA
+# ============================================================
+
+def medir_adc(gpio):
+
+    # --------------------------------------------------------
+    # Desactivar todas las escalas
+    # --------------------------------------------------------
+
+    desactivar_escalas()
+
+    # --------------------------------------------------------
+    # Activar la escala seleccionada
+    # --------------------------------------------------------
+
+    pines[gpio].init(
+        Pin.OUT
+    )
+
+    pines[gpio].value(1)
+
+    # --------------------------------------------------------
+    # Esperar estabilizacion
+    # --------------------------------------------------------
+
+    sleep_ms(
+        TIEMPO_ESTABILIZACION
+    )
+
+    # --------------------------------------------------------
+    # Tomar varias muestras
+    # --------------------------------------------------------
+
+    suma = 0
+
+    for i in range(MUESTRAS):
+
+        suma = (
+            suma
+            + adc.read()
+        )
+
+        sleep_ms(2)
+
+    promedio = (
+        suma / MUESTRAS
+    )
+
+    # --------------------------------------------------------
+    # Desactivar escala
+    # --------------------------------------------------------
+
+    desactivar_escalas()
+
+    return promedio
+
+# ============================================================
+# 9. MEDIR RESISTENCIA
+# ============================================================
+
+def medir_resistencia():
+
+    mejor_resistencia = None
+
+    mejor_distancia = 1000000
+
+    # --------------------------------------------------------
+    # Probar todas las escalas
+    # --------------------------------------------------------
+
+    for gpio, rref in ESCALAS:
+
+        cuentas = medir_adc(
+            gpio
+        )
+
+        # ----------------------------------------------------
+        # Verificar que la lectura sea valida
+        # ----------------------------------------------------
+
+        if (
+
+            cuentas >= ADC_MIN
+
+            and
+
+            cuentas <= ADC_MAX
+
+        ):
+
+            voltaje = adc_a_voltios(
+                cuentas
+            )
+
+            if (
+
+                voltaje > 0
+
+                and
+
+                voltaje < V_EXC
+
+            ):
+
+                # ------------------------------------------------
+                # Buscar tension cercana a V_EXC / 2
+                # ------------------------------------------------
+
+                distancia = abs(
+
+                    voltaje
+
+                    - V_EXC / 2
+
+                )
+
+                if distancia < mejor_distancia:
+
+                    # ------------------------------------------------
+                    # Formula divisor de tension
+                    #
+                    # Rx = Rref * Vout / (Vexc - Vout)
+                    # ------------------------------------------------
+
+                    rx = (
+
+                        rref
+                        * voltaje
+                        / (V_EXC - voltaje)
+
+                    )
+
+                    if rx > 0:
+
+                        mejor_resistencia = rx
+
+                        mejor_distancia = distancia
+
+    # --------------------------------------------------------
+    # Desactivar todas las escalas
+    # --------------------------------------------------------
+
+    desactivar_escalas()
+
+    # --------------------------------------------------------
+    # Comprobar resultado
+    # --------------------------------------------------------
+
+    if mejor_resistencia is None:
+
+        return None
+
+    return round(
+        mejor_resistencia,
+        2
+    )
+
+# ============================================================
+# 10. CARGAR BASE DE DATOS
+# ============================================================
+
+def cargar_db():
+
+    # --------------------------------------------------------
+    # Abrir datos.json
+    # --------------------------------------------------------
+
+    with open(
+        "datos.json",
+        "r"
+    ) as archivo:
+
+        db = json.load(
+            archivo
+        )
+
+    # --------------------------------------------------------
+    # Obtener valores comerciales
+    # --------------------------------------------------------
+
+    comerciales = db[
+        "valores_comerciales_ohms"
+    ]
+
+    comerciales.sort()
+
+    # --------------------------------------------------------
+    # Obtener tolerancia
+    # --------------------------------------------------------
+
+    tolerancia = db[
+        "tolerancia_porcentaje"
+    ]
+
+    return (
+        comerciales,
+        tolerancia
+    )
+
+# ============================================================
+# 11. BUSCAR VALOR COMERCIAL
+# ============================================================
+
+def elegir_comercial(
+    resistencia,
+    comerciales
+):
+
+    # --------------------------------------------------------
+    # Buscar primer comercial igual o superior
+    # --------------------------------------------------------
+
+    for valor in comerciales:
+
+        if valor >= resistencia:
+
+            return valor
+
+    return None
+
+# ============================================================
+# 12. FORMATEAR RESISTENCIA
+# ============================================================
+
+def formato_resistencia(valor):
+
+    if valor is None:
+
+        return "Ninguno"
+
+    # --------------------------------------------------------
+    # Megaohmios
+    # --------------------------------------------------------
+
+    if valor >= 1000000:
+
+        numero = round(
+
+            valor / 1000000,
+
+            2
+
+        )
+
+        unidad = " MOhm"
+
+    # --------------------------------------------------------
+    # Kiloohmios
+    # --------------------------------------------------------
+
+    elif valor >= 1000:
+
+        numero = round(
+
+            valor / 1000,
+
+            2
+
+        )
+
+        unidad = " kOhm"
+
+    # --------------------------------------------------------
+    # Ohmios
+    # --------------------------------------------------------
+
+    else:
+
+        numero = round(
+            valor,
+            2
+        )
+
+        unidad = " Ohm"
+
+    texto = str(
+        numero
+    )
+
+    # --------------------------------------------------------
+    # Quitar .0
+    # --------------------------------------------------------
+
+    if texto.endswith(".0"):
+
+        texto = texto[:-2]
+
+    return (
+        texto
+        + unidad
+    )
+
+# ============================================================
+# 13. CONECTAR AL WIFI
+# ============================================================
+
+def conectar_wifi():
+
+    wlan = network.WLAN(
+        network.STA_IF
+    )
+
+    wlan.active(True)
+
+    # --------------------------------------------------------
+    # Si todavía no esta conectado
+    # --------------------------------------------------------
+
+    if not wlan.isconnected():
+
+        print(
+            "Conectando al Wi-Fi..."
+        )
+
+        wlan.connect(
+            WIFI,
+            CLAVE
+        )
+
+        intentos = 0
+
+        # ----------------------------------------------------
+        # Esperar hasta 30 segundos
+        # ----------------------------------------------------
+
+        while (
+
+            not wlan.isconnected()
+
+            and
+
+            intentos < 30
+
+        ):
+
+            sleep_ms(1000)
+
+            intentos = (
+                intentos + 1
+            )
+
+    # --------------------------------------------------------
+    # Verificar conexion
+    # --------------------------------------------------------
+
+    if wlan.isconnected():
+
+        print()
+        print(
+            "Wi-Fi conectado correctamente"
+        )
+    else:
+
+        raise Exception(
+            "No se pudo conectar al Wi-Fi"
+        )
+
+# ============================================================
+# 14. DECODIFICAR RESPUESTA CHUNKED DE OLLAMA
+# ============================================================
+
+def decodificar_chunked(contenido):
+
+    # --------------------------------------------------------
+    # Esta funcion convierte una respuesta HTTP
+    # Transfer-Encoding: chunked
+    # en su contenido real.
+    # --------------------------------------------------------
+
+    limpio = b""
+
+    posicion = 0
+
+    largo = len(
+        contenido
+    )
+
+    while posicion < largo:
+
+        # ----------------------------------------------------
+        # Buscar CRLF despues del tamaño del chunk
+        # ----------------------------------------------------
+
+        fin_tamano = contenido.find(
+            b"\r\n",
+            posicion
+        )
+
+        if fin_tamano < 0:
+
+            break
+
+        texto_tamano = contenido[
+            posicion:fin_tamano
+        ]
+
+        # ----------------------------------------------------
+        # Convertir tamaño hexadecimal
+        # ----------------------------------------------------
+
+        try:
+
+            tamano = int(
+
+                texto_tamano.decode(
+                    "ascii"
+                ),
+
+                16
+
+            )
+
+        except:
+
+            break
+
+        # ----------------------------------------------------
+        # Chunk de tamaño 0 = final
+        # ----------------------------------------------------
+
+        if tamano == 0:
+
+            break
+
+        # ----------------------------------------------------
+        # Inicio de los datos
+        # ----------------------------------------------------
+
+        inicio_datos = (
+
+            fin_tamano
+            + 2
+
+        )
+
+        # ----------------------------------------------------
+        # Final de los datos
+        # ----------------------------------------------------
+
+        fin_datos = (
+
+            inicio_datos
+            + tamano
+
+        )
+
+        # ----------------------------------------------------
+        # Verificar que exista todo el chunk
+        # ----------------------------------------------------
+
+        if fin_datos > largo:
+
+            break
+
+        # ----------------------------------------------------
+        # Agregar datos
+        # ----------------------------------------------------
+
+        limpio += contenido[
+            inicio_datos:fin_datos
+        ]
+
+        # ----------------------------------------------------
+        # Saltar CRLF del chunk
+        # ----------------------------------------------------
+
+        posicion = (
+
+            fin_datos
+            + 2
+
+        )
+
+    return limpio
+
+# ============================================================
+# 15. CONSULTAR OLLAMA CON LAS 10 RESISTENCIAS
+# ============================================================
+
+def consultar_ollama(
+    lote,
+    tolerancia
+):
+
+    # --------------------------------------------------------
+    # CREAR TEXTO CON LAS 10 MEDICIONES
+    # --------------------------------------------------------
+
+    mediciones_texto = ""
+
+    for i in range(
+        len(lote)
+    ):
+
+        medicion = lote[i][
+            "medicion"
+        ]
+
+        comercial = lote[i][
+            "comercial"
+        ]
+
+        mediciones_texto = (
+
+            mediciones_texto
+
+            + "Resistencia "
+
+            + str(i + 1)
+
+            + ": "
+
+            + str(medicion)
+
+            + " ohmios. "
+
+            + "Comercial: "
+
+            + str(comercial)
+
+            + " ohmios.\n"
+
+        )
+
+    # --------------------------------------------------------
+    # PROMPT
+    # --------------------------------------------------------
+
+    prompt = (
+
+        "Analiza estas 10 resistencias. "
+
+        "Para cada una, informa solamente el numero, "
+
+        "el valor medido y el valor comercial proporcionado. "
+
+        "No escribas COINCIDE ni NO COINCIDE. "
+
+        "No informes ni evalúes el lote completo. "
+
+        "No inventes ni cambies los valores comerciales. "
+
+        "Datos de las resistencias:\n\n"
+
+        + mediciones_texto
+
+        + "\nResponde exactamente con este formato, una resistencia por linea:\n\n"
+
+        "RESISTENCIA 1: valor medido - valor comercial\n"
+
+        "RESISTENCIA 2: valor medido - valor comercial\n"
+
+        "RESISTENCIA 3: valor medido - valor comercial\n"
+
+        "RESISTENCIA 4: valor medido - valor comercial\n"
+
+        "RESISTENCIA 5: valor medido - valor comercial\n"
+
+        "RESISTENCIA 6: valor medido - valor comercial\n"
+
+        "RESISTENCIA 7: valor medido - valor comercial\n"
+
+        "RESISTENCIA 8: valor medido - valor comercial\n"
+
+        "RESISTENCIA 9: valor medido - valor comercial\n"
+
+        "RESISTENCIA 10: valor medido - valor comercial\n"
+
+    )
+
+    # --------------------------------------------------------
+    # CREAR JSON PARA OLLAMA
+    # --------------------------------------------------------
+
+    datos = {
+
+        "model": MODELO,
+
+        "prompt": prompt,
+
+        # IMPORTANTE:
+        # false hace que Ollama devuelva una respuesta
+        # completa en lugar de streaming.
+
+        "stream": False,
+
+        "options": {
+
+            "num_predict": 300
+
+        }
+
+    }
+
+    # --------------------------------------------------------
+    # Convertir a JSON
+    # --------------------------------------------------------
+
+    cuerpo = json.dumps(
+        datos
+    ).encode()
+
+    conexion = None
+
+    try:
+
+        # ----------------------------------------------------
+        # ABRIR CONEXION
+        # ----------------------------------------------------
+
+        conexion = socket.socket()
+
+        conexion.settimeout(
+            60
+        )
+
+        conexion.connect(
+
+            (
+                IP_PC,
+                PUERTO
+            )
+
+        )
+
+        # ----------------------------------------------------
+        # CREAR PETICION HTTP
+        # ----------------------------------------------------
+
+        encabezado = (
+
+            "POST /api/generate HTTP/1.1\r\n"
+
+            "Host: "
+
+            + IP_PC
+
+            + ":"
+
+            + str(PUERTO)
+
+            + "\r\n"
+
+            "Content-Type: application/json\r\n"
+
+            "Content-Length: "
+
+            + str(len(cuerpo))
+
+            + "\r\n"
+
+            "Connection: close\r\n"
+
+            "\r\n"
+
+        )
+
+        # ----------------------------------------------------
+        # ENVIAR ENCABEZADO
+        # ----------------------------------------------------
+
+        conexion.send(
+            encabezado.encode()
+        )
+
+        # ----------------------------------------------------
+        # ENVIAR JSON
+        # ----------------------------------------------------
+
+        conexion.send(
+            cuerpo
+        )
+
+        # ----------------------------------------------------
+        # RECIBIR RESPUESTA
+        # ----------------------------------------------------
+
+        respuesta = b""
+
+        while True:
+
+            bloque = conexion.recv(
+                2048
+            )
+
+            if not bloque:
+
+                break
+
+            respuesta += bloque
+
+        # ----------------------------------------------------
+        # BUSCAR SEPARACION HTTP / CONTENIDO
+        # ----------------------------------------------------
+
+        separador = respuesta.find(
+            b"\r\n\r\n"
+        )
+
+        if separador < 0:
+
+            raise Exception(
+                "Respuesta HTTP invalida"
+            )
+
+        # ----------------------------------------------------
+        # OBTENER ENCABEZADOS
+        # ----------------------------------------------------
+
+        encabezados = respuesta[
+
+            :separador
+
+        ].decode(
+
+            "utf-8",
+
+            "ignore"
+
+        )
+
+        # ----------------------------------------------------
+        # OBTENER CONTENIDO
+        # ----------------------------------------------------
+
+        contenido = respuesta[
+
+            separador + 4:
+
+        ]
+
+        # ----------------------------------------------------
+        # MOSTRAR RESPUESTA HTTP
+        # ----------------------------------------------------
+
+        primera_linea = encabezados.split(
+            "\r\n"
+        )[0]
+
+        # ----------------------------------------------------
+        # COMPROBAR HTTP 200
+        # ----------------------------------------------------
+
+        if "200" not in primera_linea:
+
+            print()
+
+            print(
+                "Respuesta de Ollama:"
+            )
+
+            print(
+                contenido.decode(
+                    "utf-8",
+                    "ignore"
+                )
+            )
+
+            raise Exception(
+                "Ollama devolvio un error"
+            )
+
+        # ----------------------------------------------------
+        # COMPROBAR SI ES CHUNKED
+        # ----------------------------------------------------
+
+        es_chunked = (
+
+            "transfer-encoding: chunked"
+
+            in
+
+            encabezados.lower()
+
+        )
+
+        # ----------------------------------------------------
+        # DECODIFICAR CHUNKED
+        # ----------------------------------------------------
+
+        if es_chunked:
+
+            contenido = decodificar_chunked(
+                contenido
+            )
+
+        # ----------------------------------------------------
+        # ELIMINAR ESPACIOS
+        # ----------------------------------------------------
+
+        contenido = contenido.strip()
+
+        # ----------------------------------------------------
+        # COMPROBAR RESPUESTA VACIA
+        # ----------------------------------------------------
+
+        if len(contenido) == 0:
+
+            raise Exception(
+                "Ollama devolvio una respuesta vacia"
+            )
+
+        # ----------------------------------------------------
+        # CONVERTIR A TEXTO
+        # ----------------------------------------------------
+
+        texto = contenido.decode(
+
+            "utf-8",
+
+            "ignore"
+
+        )
+
+        # ----------------------------------------------------
+        # INTERPRETAR JSON
+        # ----------------------------------------------------
+
+        try:
+
+            resultado = json.loads(
+                texto
+            )
+
+        except Exception as error:
+
+            print()
+
+            print(
+                "ERROR AL INTERPRETAR JSON"
+            )
+
+            print()
+
+            print(
+                "Contenido recibido:"
+            )
+
+            print(
+                texto
+            )
+
+            print()
+
+            print(
+                "Error:",
+                error
+            )
+
+            raise Exception(
+                "syntax error in JSON"
+            )
+
+        # ----------------------------------------------------
+        # OBTENER RESPONSE
+        # ----------------------------------------------------
+
+        if "response" not in resultado:
+
+            print()
+
+            print(
+                "Ollama no devolvio el campo response."
+            )
+
+            print()
+
+            print(
+                texto
+            )
+
+            raise Exception(
+                "Respuesta de Ollama incompleta"
+            )
+
+        # ----------------------------------------------------
+        # DEVOLVER RESPUESTA
+        # ----------------------------------------------------
+
+        return resultado[
+            "response"
+        ]
+
+    finally:
+
+        # ----------------------------------------------------
+        # CERRAR CONEXION
+        # ----------------------------------------------------
+
+        if conexion is not None:
+
+            conexion.close()
+
+# ============================================================
+# 16. LIMPIAR RESPUESTA DE OLLAMA
+# ============================================================
+
+def limpiar_respuesta_ollama(respuesta):
+
+    # Quitar cualquier texto de coincidencia que Ollama agregue
+    # por error y conservar solo valor medido - valor comercial.
+
+    salida = ""
+
+    lineas = respuesta.split("\n")
+
+    for linea in lineas:
+
+        texto = linea.strip()
+
+        if texto.upper().startswith("RESISTENCIA") and ":" in texto:
+
+            partes = texto.split(":", 1)
+
+            nombre = partes[0].strip()
+
+            datos_linea = partes[1].strip()
+
+            valores = datos_linea.split(" - ")
+
+            if len(valores) >= 2:
+
+                salida = salida + nombre + ": " + valores[0].strip() + " - " + valores[1].strip() + "\n"
+
+            else:
+
+                salida = salida + texto + "\n"
+
+    if salida == "":
+
+        return respuesta
+
+    return salida.strip()
+
+# ============================================================
+# 17. VERIFICAR LOTE
+# ============================================================
+
+def verificar_lote(lote):
+
+    # El valor comercial del lote se muestra solamente si
+    # las 10 resistencias tienen exactamente el mismo comercial.
+
+    comercial_lote = lote[0]["comercial"]
+
+    for i in range(1, 10):
+
+        if lote[i]["comercial"] != comercial_lote:
+
+            return False, None
+
+    return True, comercial_lote
+
+# ============================================================
+# 18. ESPERAR PULSACION
+# ============================================================
+
+def esperar_pulsacion():
+
+    # --------------------------------------------------------
+    # Esperar hasta que se presione el pulsador
+    # --------------------------------------------------------
+
+    while pulsador.value() == 1:
+
+        sleep_ms(20)
+
+    # --------------------------------------------------------
+    # Antirrebote
+    # --------------------------------------------------------
+
+    sleep_ms(40)
+
+    # --------------------------------------------------------
+    # Confirmar pulsacion
+    # --------------------------------------------------------
+
+    if pulsador.value() == 0:
+
+        # ----------------------------------------------------
+        # Esperar hasta que se suelte
+        # ----------------------------------------------------
+
+        while pulsador.value() == 0:
+
+            sleep_ms(20)
+
+        # ----------------------------------------------------
+        # Antirrebote al soltar
+        # ----------------------------------------------------
+
+        sleep_ms(40)
+
+        return True
+
+    return False
+
+# ============================================================
+# 19. PROGRAMA PRINCIPAL
+# ============================================================
+
+try:
+
+    # --------------------------------------------------------
+    # CONECTAR WIFI
+    # --------------------------------------------------------
+
+    conectar_wifi()
+
+    # --------------------------------------------------------
+    # CARGAR BASE DE DATOS
+    # --------------------------------------------------------
+
+    comerciales, tolerancia = cargar_db()
+
+    # --------------------------------------------------------
+    # SISTEMA LISTO
+    # --------------------------------------------------------
+
+    print()
+
+    print(
+        "================================"
+    )
+
+    print(
+        "SISTEMA LISTO"
+    )
+
+    print(
+        "================================"
+    )
+
+    print()
+
+    print(
+        "Se mediran 10 resistencias."
+    )
+
+    print()
+
+    print(
+        "Coloque la resistencia 1"
+    )
+
+    print(
+        "y presione el pulsador."
+    )
+
+    print()
+
+    # ========================================================
+    # BUCLE DE LOTES
+    # ========================================================
+
+    while True:
+
+        # ----------------------------------------------------
+        # Crear lista vacia para el lote
+        # ----------------------------------------------------
+
+        lote = []
+
+        # ====================================================
+        # MEDIR 10 RESISTENCIAS
+        # ====================================================
+
+        for numero in range(
+            1,
+            11
+        ):
+
+            print()
+
+            print(
+                "--------------------------------"
+            )
+
+            print(
+                "RESISTENCIA",
+                numero,
+                "DE 10"
+            )
+
+            print(
+                "--------------------------------"
+            )
+
+            print(
+                "Presione el pulsador para medir..."
+            )
+
+            # ------------------------------------------------
+            # Esperar pulsador
+            # ------------------------------------------------
+
+            esperar_pulsacion()
+
+            print()
+
+            print(
+                "Midiendo resistencia",
+                numero,
+                "..."
+            )
+
+            # ------------------------------------------------
+            # Medir
+            # ------------------------------------------------
+
+            resistencia = medir_resistencia()
+
+            # ------------------------------------------------
+            # Si no se pudo medir
+            # ------------------------------------------------
+
+            while resistencia is None:
+
+                print()
+
+                print(
+                    "Medicion fuera de rango."
+                )
+
+                print(
+                    "Presione el pulsador "
+                    "para volver a medir."
+                )
+
+                esperar_pulsacion()
+
+                resistencia = medir_resistencia()
+
+            # ------------------------------------------------
+            # Buscar comercial
+            # ------------------------------------------------
+
+            comercial = elegir_comercial(
+
+                resistencia,
+
+                comerciales
+
+            )
+
+            # ------------------------------------------------
+            # Guardar medicion
+            # ------------------------------------------------
+
+            lote.append({
+
+                "numero": numero,
+
+                "medicion": resistencia,
+
+                "comercial": comercial
+
+            })
+
+            # ------------------------------------------------
+            # Preparar siguiente resistencia
+            # ------------------------------------------------
+
+            # No mostrar mensajes entre una medicion y la siguiente.
+
+        # ====================================================
+        # LAS 10 RESISTENCIAS YA FUERON MEDIDAS
+        # ====================================================
+
+        print()
+
+        print(
+            "================================"
+        )
+
+        print(
+            "LOTE DE 10 RESISTENCIAS COMPLETO"
+        )
+
+        print(
+            "================================"
+        )
+
+        print()
+
+        # ----------------------------------------------------
+        # Mostrar una sola vez las mediciones y sus comerciales
+        # ----------------------------------------------------
+
+        for elemento in lote:
+
+            print(
+
+                "R"
+
+                + str(
+                    elemento["numero"]
+                )
+
+                + ": "
+
+                + formato_resistencia(
+                    elemento["medicion"]
+                )
+
+                + " - "
+
+                + formato_resistencia(
+                    elemento["comercial"]
+                )
+
+            )
+
+        # ====================================================
+        # CONSULTAR OLLAMA
+        # ====================================================
+
+        print()
+
+        print(
+            "Enviando las 10 mediciones a Ollama..."
+        )
+
+        print()
+
+        try:
+
+            # ------------------------------------------------
+            # Una sola consulta con las 10 resistencias
+            # ------------------------------------------------
+
+            respuesta_ollama = consultar_ollama(
+
+                lote,
+
+                tolerancia
+
+            )
+
+            # ------------------------------------------------
+            # Mostrar resultado
+            # ------------------------------------------------
+
+            print()
+
+            print(
+                "================================"
+            )
+
+            print(
+                "RESULTADO DE OLLAMA"
+            )
+
+            print(
+                "================================"
+            )
+
+            print()
+
+            # Limpiar la respuesta por si Ollama agrega texto extra.
+            respuesta_ollama = limpiar_respuesta_ollama(
+                respuesta_ollama
+            )
+
+            print(
+                respuesta_ollama
+            )
+
+            # ------------------------------------------------
+            # Verificar localmente si todos los comerciales son iguales
+            # ------------------------------------------------
+
+            lote_coincide, comercial_lote = verificar_lote(
+                lote
+            )
+
+            print()
+
+            print("================================")
+
+            print("RESULTADO DEL LOTE")
+
+            print("================================")
+
+            if lote_coincide:
+
+                print(
+                    "VALOR COMERCIAL DEL LOTE:",
+                    formato_resistencia(comercial_lote)
+                )
+
+                print("LOTE: COINCIDE")
+
+            else:
+
+                # No mostrar el valor comercial del lote si difieren.
+                print("LOTE: NO COINCIDE")
+
+        except Exception as error:
+
+            print()
+
+            print(
+                "ERROR AL CONSULTAR OLLAMA:"
+            )
+
+            print(
+                error
+            )
+
+        # ====================================================
+        # LOTE TERMINADO
+        # ====================================================
+
+        print()
+
+        print(
+            "================================"
+        )
+
+        print(
+            "LOTE TERMINADO"
+        )
+
+        print(
+            "================================"
+        )
+
+        print()
+
+        print(
+            "Presione el pulsador para "
+            "comenzar un nuevo lote de 10."
+        )
+
+        print()
+
+# ============================================================
+# 20. FINALIZACION
+# ============================================================
+
+finally:
+
+    desactivar_escalas()
+
