@@ -1,0 +1,142 @@
+{
+  "descripcion": "Diodos y LEDs comerciales. Vf en directa medida con el circuito del ESP32 (3.28 V y 2164 ohm, corriente de 0.5 a 1.5 mA). A esa corriente la Vf es menor que la de la hoja de datos (20 mA). Ajustar vf_min, vf_tipica y vf_max midiendo componentes conocidos.",
+  "unidad_vf": "V",
+  "diodos": [
+    {
+      "familia": "Diodo de germanio",
+      "corto": "GERMANIO",
+      "vf_min": 0.12,
+      "vf_tipica": 0.22,
+      "vf_max": 0.32,
+      "modelos": ["1N34A", "1N60", "1N270", "OA90", "OA91", "AA119"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo Schottky de potencia",
+      "corto": "SCHOTTKY POT",
+      "vf_min": 0.10,
+      "vf_tipica": 0.17,
+      "vf_max": 0.24,
+      "modelos": ["1N5817", "1N5818", "1N5819", "1N5820", "1N5822", "SR160", "SS14", "SS34", "SB560"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo Schottky de senal",
+      "corto": "SCHOTTKY",
+      "vf_min": 0.22,
+      "vf_tipica": 0.29,
+      "vf_max": 0.38,
+      "modelos": ["BAT85", "BAT43", "BAT46", "BAT54", "BAT41"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo rectificador de silicio",
+      "corto": "1N400x",
+      "vf_min": 0.44,
+      "vf_tipica": 0.53,
+      "vf_max": 0.60,
+      "modelos": ["1N4001", "1N4002", "1N4004", "1N4007", "1N5404", "1N5408", "6A10"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo rectificador rapido",
+      "corto": "RAPIDO",
+      "vf_min": 0.50,
+      "vf_tipica": 0.58,
+      "vf_max": 0.66,
+      "modelos": ["UF4001", "UF4007", "FR107", "FR207", "1N4937", "HER108"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo de senal de silicio",
+      "corto": "1N4148",
+      "vf_min": 0.55,
+      "vf_tipica": 0.63,
+      "vf_max": 0.74,
+      "modelos": ["1N4148", "1N914", "1N4448", "LL4148", "BAV21"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "Diodo zener",
+      "corto": "ZENER",
+      "vf_min": 0.60,
+      "vf_tipica": 0.68,
+      "vf_max": 0.76,
+      "modelos": ["1N4728 a 1N4764", "1N5221 a 1N5267", "BZX55", "BZX79"],
+      "identificable_con_vf_directa": false,
+      "nota": "En directa da lo mismo que un diodo de silicio. Para saber la tension zener hay que medirlo en inversa."
+    },
+    {
+      "familia": "LED infrarrojo",
+      "corto": "LED IR",
+      "vf_min": 0.95,
+      "vf_tipica": 1.12,
+      "vf_max": 1.30,
+      "modelos": ["IR 850 nm", "IR 940 nm", "TSAL6200", "IR333"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED rojo",
+      "corto": "LED ROJO",
+      "vf_min": 1.45,
+      "vf_tipica": 1.70,
+      "vf_max": 1.84,
+      "modelos": ["LED rojo 3 mm", "LED rojo 5 mm", "LED rojo SMD 0805"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED amarillo",
+      "corto": "LED AMARILLO",
+      "vf_min": 1.80,
+      "vf_tipica": 1.87,
+      "vf_max": 1.95,
+      "modelos": ["LED amarillo 3 mm", "LED amarillo 5 mm", "LED amarillo SMD 0805"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED verde comun",
+      "corto": "LED VERDE",
+      "vf_min": 1.88,
+      "vf_tipica": 1.97,
+      "vf_max": 2.20,
+      "modelos": ["LED verde 3 mm", "LED verde 5 mm", "LED verde SMD 0805"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED verde alto brillo",
+      "corto": "LED VERDE HB",
+      "vf_min": 2.30,
+      "vf_tipica": 2.48,
+      "vf_max": 2.60,
+      "modelos": ["LED verde InGaN 5 mm", "LED verde esmeralda"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED azul",
+      "corto": "LED AZUL",
+      "vf_min": 2.45,
+      "vf_tipica": 2.62,
+      "vf_max": 2.80,
+      "modelos": ["LED azul 3 mm", "LED azul 5 mm", "LED azul SMD 0805"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED blanco",
+      "corto": "LED BLANCO",
+      "vf_min": 2.52,
+      "vf_tipica": 2.72,
+      "vf_max": 2.92,
+      "modelos": ["LED blanco 3 mm", "LED blanco 5 mm", "LED blanco SMD 0805"],
+      "identificable_con_vf_directa": true
+    },
+    {
+      "familia": "LED violeta / UV",
+      "corto": "LED UV",
+      "vf_min": 2.78,
+      "vf_tipica": 2.95,
+      "vf_max": 3.15,
+      "modelos": ["LED UV 395 nm", "LED UV 405 nm"],
+      "identificable_con_vf_directa": true
+    }
+  ]
+}
