@@ -5,6 +5,7 @@
 #   pico.json                valores comerciales de picocapacitores (pF)
 #   diodos_comerciales.json  tipos de diodos y LEDs con su rango de Vf
 # =====================================================================
+
 import network, json, socket
 from machine import Pin, ADC, UART, lightsleep
 from time import sleep_ms, ticks_ms, ticks_us, ticks_diff
@@ -29,6 +30,7 @@ MQTT_BROKER   = "broker.hivemq.com"		# broker público de prueba
 MQTT_PORT     = 1883
 CLIENT_ID     = "ESP32_Prowler_Client"
 TOPIC_PUB     = "esp32/componentes"
+client = None                        # cliente MQTT (None = sin conexion)
 # DASHBOARD Node-red:   	http://localhost:1880/ui
 
 # =====================================================================
@@ -154,7 +156,6 @@ estado = {
 # Las 5 resistencias de referencia van de un GPIO a un nodo comun.
 # Ese nodo va al ADC (GPIO 1) y al positivo del componente (J1.1);
 # el negativo (J1.2) va a GND. Se mide un componente por vez.
-#
 # En cada medicion se usa UNA sola escala (salida) y las demas quedan
 # como entrada (alta impedancia), asi no afectan la medicion.
 #   Resistencias: se prueban las 5 escalas (divisor de tension).
@@ -177,8 +178,7 @@ T_ESTABLE_R = 20                   # ms de espera antes de leer
 # --- Picocapacitores (zocalo J2, separado y con conexiones cortas) ---
 # GPIO 47 -> R6 (2164 ohm) -> Cx (J2.1 - J2.2) -> nodo GPIO 2 (ADC)
 # Del nodo a GND: C1 y C2 en serie (Ceq fisica ~ 115 pF).
-# Calibrado con el firmware, la capacidad efectiva del nodo (Ceq mas
-# las capacidades parasitas del circuito) es de 186 pF.
+# Calibrado con el firmware, la capacidad efectiva del nodo es 186 pF.
 GPIO_EXC_C = 47
 GPIO_ADC_C = 2
 C_REF = 115          # C1 y C2 en serie, valor fisico (pF)
@@ -312,6 +312,49 @@ def enviar_lista_mqtt(nombre_modo):
     client.publish(TOPIC_PUB, payload) 				# Envio a TOPIC_PUB
     print(f"[MQTT TX] Enviadas '{len('lista_valores')}' mediciones a '{TOPIC_PUB}'")
 
+def conectar_mqtt():
+    # Conecta al broker MQTT. Si no puede, el medidor sigue funcionando
+    # sin enviar datos (MQTT es opcional).
+    global client
+    import machine, ubinascii
+
+    # Nombre unico por placa: en un broker publico, si otro equipo usa
+    # el mismo nombre, el broker corta una de las dos conexiones.
+    cid = CLIENT_ID + "_" + ubinascii.hexlify(machine.unique_id()).decode()
+
+    for intento in range(3):
+        try:
+            c = MQTTClient(cid, MQTT_BROKER, port=MQTT_PORT, keepalive=60)
+            c.connect()
+            client = c
+            print("[MQTT] Conectado al broker", MQTT_BROKER)
+            return True
+        except Exception as e:
+            print("[MQTT] Intento %d fallo: %s" % (intento + 1, e))
+            sleep_ms(2000)
+
+    client = None
+    print("[MQTT] Sin conexion: se sigue sin enviar datos")
+    return False
+
+
+def publicar_mqtt(payload):
+    # Publica; si la conexion se cayo, intenta reconectar una vez
+    if client is None and not conectar_mqtt():
+        return False
+
+    for intento in range(2):
+        try:
+            client.publish(TOPIC_PUB, payload)
+            return True
+        except Exception as e:
+            print("[MQTT] Error al publicar:", e)
+            if intento == 0 and not conectar_mqtt():
+                return False
+
+    return False
+
+
 def mostrar_valores(nombre_modo):
     m = MODOS[nombre_modo]
 
@@ -335,8 +378,8 @@ def mostrar_valores_mqtt(nombre_modo):
         
     paquete = {"tipo_componente": m["nombre"], "mediciones": mediciones} 			# Estructura principal esperada por Node-RED
     payload = json.dumps(paquete).encode('utf-8')	# Formato JSON con codificacion utf-8
-    client.publish(TOPIC_PUB, payload) 				# Envio a TOPIC_PUB
-    print(f"[MQTT TX] Enviadas '{len(mediciones)}' mediciones a '{TOPIC_PUB}'")
+    if publicar_mqtt(payload): 						# Envio a TOPIC_PUB
+        print(f"[MQTT TX] Enviadas '{len(mediciones)}' mediciones a '{TOPIC_PUB}'")
     
 def mostrar_resultado(nombre_modo):
     m = MODOS[nombre_modo]
@@ -1091,9 +1134,7 @@ try:
     uart.irq(handler=handler_uart, trigger=UART.IRQ_RX)
     ajustar_brillo(BRILLO_ALTO)
 
-    client = MQTTClient(CLIENT_ID, MQTT_BROKER, port = MQTT_PORT)
-    client.connect()
-    print(f"[MQTT] Conectado al broker {MQTT_BROKER}")
+    conectar_mqtt()          # si falla, el programa sigue igual
     
     # Valores comerciales de cada tipo de componente
     com_r = cargar_lista_json("datos.json", [
@@ -1137,3 +1178,4 @@ finally:
     descarga.init(Pin.OUT, value=0)
     exc_c.value(0)
     Pin(GPIO_ADC_C, Pin.OUT, value=0)
+
