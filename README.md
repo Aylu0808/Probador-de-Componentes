@@ -1,5 +1,5 @@
 # Probador-de-Componentes
-No tiene nombre todavia lpm
+PROWLER
 
 INCIAR OLLAMA
 $env:OLLAMA_HOST="0.0.0.0:11434"
